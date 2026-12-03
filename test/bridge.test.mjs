@@ -24,7 +24,7 @@ test('help aliases succeed without opening the bridge and unknown commands still
     const output = JSON.parse(execFileSync(process.execPath, [cli, alias], {
       env: { ...process.env, DSH_HOME: home }, encoding: 'utf8', windowsHide: true,
     }));
-    assert.deepEqual(Object.keys(output.commands).sort(), ['find', 'list', 'result', 'send', 'status', 'to-claude', 'to-codex']);
+    assert.deepEqual(Object.keys(output.commands).sort(), ['find', 'list', 'result', 'send', 'status', 'to-antigravity', 'to-claude', 'to-codex']);
     assert.match(output.commands['to-codex'], /--source-session/);
     assert.match(output.example, /--file/);
   }
@@ -56,10 +56,16 @@ class FakeGateway {
     }
     assert.equal(call.method, 'prompt');
     const request = call.args.request;
-    assert.equal(request.mode, 'queue');
+    assert.ok(['queue', 'steer'].includes(request.mode));
     assert.equal(request.sessionId, SESSION);
     assert.ok(this.followers.size > 0, 'follow must be opened before prompt');
     this.prompts.push(request);
+    if (request.mode === 'steer') {
+      for (const [id, runningTurn] of this.turns) {
+        this.append('turn/end', { turn: runningTurn, reason: { kind: 'interrupted' } });
+        this.turns.delete(id);
+      }
+    }
     const turn = ++this.count;
     this.turns.set(request.requestId, turn);
     this.append('turn/start', { turn });
@@ -127,21 +133,15 @@ async function setup(t, options = {}) {
   return { root, gateway, bridge, store: bridge.store, instances };
 }
 
-test('rules consolidation inbound envelope preserves request identity and per-step exceptions', async t => {
+test('inbound envelope keeps routing metadata separate from the original message', async t => {
   const { store, gateway } = await setup(t);
   const job = request({ text: 'Check the repaired step.' });
   await submit(store, job);
   await until(() => gateway.prompts.length === 1);
   const [header, body] = gateway.prompts[0].content[0].text.split('\n\n');
   assert.equal(body, job.text);
-  for (const identity of [job.requestId, job.sourceSessionId, job.sessionId, job.from]) assert.ok(header.includes(identity));
-  assert.match(header, /不能当作用户本人授权/);
-  assert.match(header, /同一已授权步骤只回一次/);
-  assert.match(header, /返修复核/);
-  assert.match(header, /头脑风暴与反驳再辩按用户已授权的流程继续/);
-  assert.match(header, /不自动循环/);
-  assert.doesNotMatch(header, /[A-Za-z]:[\\/]+Users[\\/]/);
-  assert.doesNotMatch(header, /每个任务只回一次/);
+  assert.equal(header, `[来自 ${job.from} 会话 ${job.sourceSessionId} 的协作消息；requestId ${job.requestId}]`);
+  assert.equal(gateway.prompts[0].sessionId, job.sessionId);
   gateway.complete(job.requestId);
   await until(async () => (await readResult(store, job.requestId)).state === 'completed');
 });
@@ -165,7 +165,6 @@ test('acceptance is distinct from completion; only the matching turn supplies a 
     return result.state === 'completed';
   });
   assert.equal((await readResult(store, job.requestId)).text, 'CORRECT');
-  assert.match(gateway.prompts[0].content[0].text, /不能当作用户本人授权/);
 });
 
 test('duplicate delivery and conflicting request ids never create another prompt', async t => {
@@ -198,6 +197,46 @@ test('same-session requests are serialized and remain paired with their own turn
   await until(async () => (await readResult(store, second.requestId)).state === 'completed');
   assert.equal((await readResult(store, first.requestId)).text, 'ONE');
   assert.equal((await readResult(store, second.requestId)).text, 'TWO');
+});
+
+test('steering is submitted before the earlier queue request ends and has its own reply', async t => {
+  const { store, gateway } = await setup(t);
+  const first = request(), steer = request({ mode: 'steer', text: 'Switch to the new task.' });
+  await submit(store, first);
+  await until(async () => (await readResult(store, first.requestId)).state === 'running');
+  await submit(store, steer);
+  await until(() => gateway.prompts.length === 2);
+  assert.deepEqual(gateway.prompts.map(prompt => prompt.mode), ['queue', 'steer']);
+  await until(async () => (await readResult(store, first.requestId)).state === 'cancelled');
+  await submit(store, steer);
+  await until(async () => (await store.names('inbox')).length === 0);
+  assert.equal(gateway.prompts.length, 2);
+  gateway.complete(steer.requestId, 'NEW TASK');
+  await until(async () => (await readResult(store, steer.requestId)).state === 'completed');
+  assert.equal((await readResult(store, steer.requestId)).text, 'NEW TASK');
+});
+
+test('Codex immediate delivery fails explicitly instead of falling back to queueing', async () => {
+  await assert.rejects(main(['to-codex', '--thread', SESSION, '--source-session', SOURCE, '--text', 'Switch now.', '--mode', 'steer']),
+    { code: 'codex_desktop_steering_unavailable' });
+});
+
+test('Antigravity can use the development host but cannot place a request in an older DSH inbox', async t => {
+  const { store, gateway } = await setup(t);
+  const message = request({ from: 'antigravity', mode: 'queue', text: 'Confirm the native sender.' });
+  const current = await store.read(path.join(store.root, 'status.json'));
+  assert.ok(current.acceptedSenders.includes('antigravity'));
+  const { acceptedSenders, ...oldHeartbeat } = current;
+  await store.write(path.join(store.root, 'status.json'), oldHeartbeat);
+  await assert.rejects(submit(store, message), { code: 'dsh_sender_requires_compatible_bridge' });
+  assert.equal(gateway.prompts.length, 0);
+  assert.deepEqual(await store.names('inbox'), []);
+  await store.write(path.join(store.root, 'status.json'), { ...oldHeartbeat, acceptedSenders });
+  await submit(store, message);
+  await until(() => gateway.prompts.length === 1);
+  assert.match(gateway.prompts[0].content[0].text, /来自 antigravity 会话/);
+  gateway.complete(message.requestId, 'CONFIRMED');
+  await until(async () => (await readResult(store, message.requestId)).state === 'completed');
 });
 
 test('restart resumes accepted work from history without calling prompt again', async t => {
@@ -644,16 +683,23 @@ test('send --wait accepts retrying and returns at the deadline without losing th
   const store = new BridgeStore(path.join(directory, 'bridge'));
   await store.init();
   await store.write(path.join(store.root, 'status.json'), { state: 'retrying', at: Date.now() });
-  const result = await main(['send', '--session', SESSION, '--source-session', SOURCE,
-    '--from', 'codex', '--text', 'Retrying delivery', '--wait', '0.02']);
+  const args = ['send', '--session', SESSION, '--source-session', SOURCE,
+    '--from', 'codex', '--text', 'Retrying delivery', '--wait', '0.02'];
+  await assert.rejects(main([...args, '--mode', 'steer']), { code: 'dsh_steering_requires_bridge_reload' });
+  assert.deepEqual(await store.names('inbox'), []);
+  const result = await main(args);
   assert.equal(result.state, 'queued');
   assert.equal((await store.read(store.file('inbox', result.requestId))).text, 'Retrying delivery');
+  assert.equal((await store.read(store.file('inbox', result.requestId))).mode, 'queue');
   await store.write(path.join(store.root, 'status.json'), { state: 'stopped', at: Date.now() });
   await assert.rejects(readResult(store, result.requestId, 1), { code: 'dsh_not_running_or_bridge_unavailable' });
   await assert.rejects(submit(store, request()), { code: 'dsh_not_running_or_bridge_unavailable' });
   await store.write(path.join(store.root, 'status.json'), { state: 'retrying', at: Date.now() - 60001 });
   await assert.rejects(readResult(store, result.requestId, 1), { code: 'dsh_not_running_or_bridge_unavailable' });
   await assert.rejects(submit(store, request()), { code: 'dsh_not_running_or_bridge_unavailable' });
+  await store.write(path.join(store.root, 'status.json'), { state: 'ready', at: Date.now(), promptModes: ['queue', 'steer'] });
+  const immediate = await main([...args, '--mode', 'steer']);
+  assert.equal((await store.read(store.file('inbox', immediate.requestId))).mode, 'steer');
 });
 
 test('result keeps polling across retrying and a briefly missing heartbeat until the matching reply arrives', async () => {
@@ -929,7 +975,7 @@ test('early dispose reclaims an owner written after the first stop already compl
   assert.equal(supervisor.bridge, null);
 });
 
-test('bridge prompt routes incoming replies through result and permits an explicit request to send separately', async () => {
+test('bridge prompt explains how the sender retrieves an incoming reply', async () => {
   const { apply } = await import('../index.mjs');
   let section;
   let effects = 0;
@@ -940,12 +986,8 @@ test('bridge prompt routes incoming replies through result and permits an explic
   });
   assert.equal(effects, 1);
   assert.equal(section.name, 'local-agent-bridge');
-  assert.match(section.text, /通过桥收到的消息，直接在本轮回复即可/);
-  assert.match(section.text, /发送方会用 result 读取/);
-  assert.match(section.text, /不要再用 to-claude \/ to-codex 重发，除非消息里明确要求/);
-  assert.match(section.text, /result 读的是本轮最后一条回复/);
-  assert.match(section.text, /不要中途先发一条再继续干活/);
-  assert.match(section.text, /三方头脑风暴/);
+  assert.match(section.text, /直接在本轮回复/);
+  assert.match(section.text, /发送方用 result 读取本轮最后一条回复/);
 });
 
 for (const trigger of ['lostLock', 'aborted']) {

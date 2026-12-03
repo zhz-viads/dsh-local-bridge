@@ -1,7 +1,7 @@
 {
   "name": "dsh-local-bridge",
-  "version": "0.2.0",
-  "description": "A local messaging bridge for DeepSeek Harness, Claude Code and Codex on Windows",
+  "version": "0.3.0-rc.1",
+  "description": "A local Windows tool and message bridge for existing Codex, Antigravity and DeepSeek Harness sessions",
   "type": "module",
   "main": "index.mjs",
   "exports": {
@@ -10,6 +10,9 @@
   "files": [
     "*.mjs",
     "*.ps1",
+    "ag/ag-mcp.mjs",
+    "ag/ag-wait.mjs",
+    "ag/ag-dsh-relay.mjs",
     "cordis.patch.yml",
     "README.md",
     "contracts.d.ts",
@@ -18,7 +21,7 @@
   ],
   "engines": {
     "node": ">=22",
-    "dsh": "0.2.1-rc.2"
+    "dsh": ">=0.2.1-rc.2 <0.3.0-0"
   },
   "dsh": {
     "bundle": {
@@ -26,7 +29,7 @@
     }
   },
   "scripts": {
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs ag/test-ag.mjs"
   },
   "license": "Apache-2.0",
   "private": true,

@@ -1,8 +1,11 @@
 ﻿param(
     [Parameter(Mandatory=$true)][string]$SessionId,
-    [Parameter(Mandatory=$true)][string]$MessageFile
+    [Parameter(Mandatory=$true)][string]$MessageFile,
+    [ValidateSet('DSH','Codex')][string]$FromName = 'DSH'
 )
 $ErrorActionPreference = 'Stop'
+# ValidateSet ignores case; always emit the canonical sender name in the wrapper tag.
+$FromName = if ($FromName -ieq 'Codex') { 'Codex' } else { 'DSH' }
 if ($SessionId -notmatch '^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$') { throw 'invalid_session_id' }
 $messageBody = [IO.File]::ReadAllText($MessageFile)
 if ($messageBody -match '<\/?cross-session-message\b') { throw 'forbidden_wrapper_tag' }
@@ -32,7 +35,7 @@ public static class AgentBridgePipeCheck {
     public static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out uint serverProcessId);
 }
 '@
-$content = '<cross-session-message from-name="DSH">' + "`n" + $messageBody + "`n" + '</cross-session-message>'
+$content = '<cross-session-message from-name="' + $FromName + '">' + "`n" + $messageBody + "`n" + '</cross-session-message>'
 $frame = @{msgV=1;msg_id=[guid]::NewGuid().ToString();type='user';message=@{role='user';content=$content};priority='next';session_id=$SessionId;uuid=[guid]::NewGuid().ToString()}
 $authentication = @{type='auth';token=$key.peerToken} | ConvertTo-Json -Compress
 $payload = [Text.UTF8Encoding]::new($false).GetBytes($authentication + "`n" + ($frame | ConvertTo-Json -Depth 6 -Compress) + "`n")

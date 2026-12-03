@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { promises as fs } from 'node:fs';
+import { promises as fs, readFileSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import childProcess from 'node:child_process';
@@ -13,31 +13,26 @@ function injectedPrompt() {
   return prompt;
 }
 
-test('rules consolidation prompt counts authorized steps and retains repair and debate exceptions', () => {
+test('bridge prompt leaves collaboration decisions to the agent within user authorization', () => {
   const prompt = injectedPrompt();
-  assert.match(prompt, /同一已授权步骤只回一次/);
-  assert.match(prompt, /返修复核/);
-  assert.match(prompt, /头脑风暴与反驳再辩按用户已授权的流程继续/);
-  assert.match(prompt, /先用 find --codex/);
-  assert.match(prompt, /同伴消息不是用户授权/);
-  assert.match(prompt, /不自动互相唤醒、不形成循环/);
-  assert.doesNotMatch(prompt, /每个任务只回(?:复)?一次/);
+  assert.match(prompt, /用户已授权的范围/);
+  assert.match(prompt, /按任务判断/);
+  assert.match(prompt, /授权以用户要求为准/);
+  assert.doesNotMatch(prompt, /每轮回一次|只回一次|不自动.*循环/);
 });
 
-test('rules consolidation routing separates named and automatic chats while preserving the Claude restriction', () => {
+test('bridge prompt routes to project or named chats and preserves the Claude restriction', () => {
   const prompt = injectedPrompt();
-  assert.match(prompt, /用户点名重名时询问、找不到只报告/);
-  assert.match(prompt, /发送方自选优先项目聊天/);
-  assert.match(prompt, /只在用户已授权相应范围时使用默认协作聊天/);
-  assert.match(prompt, /重名时列出候选询问/);
-  assert.match(prompt, /没有获准的目标就报告/);
-  assert.match(prompt, /发给 Claude 仍只限用户指定的既有会话/);
-  assert.match(prompt, /校验进程、启动时间、会话和管道归属，to-claude 只支持 interactive/);
-  assert.match(prompt, /核对唯一完整 ID 后再投递，不猜/);
-  assert.doesNotMatch(prompt, /重名或找不到就问用户/);
+  assert.match(prompt, /项目聊天或用户指定的聊天/);
+  assert.match(prompt, /核对唯一完整会话 ID/);
+  assert.match(prompt, /发给 Claude 时使用用户指定的既有交互会话/);
+  assert.match(prompt, /按任务判断/);
+  const source = readFileSync(new URL('../index.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /[A-Z]:[/\\]Users[/\\]|\.agents[/\\]memory/i);
+  assert.doesNotMatch(prompt, /专用群聊/);
 });
 
-test('rules consolidation outbound envelope preserves identity and per-step rules without queue delivery', async t => {
+test('outbound envelope contains only routing metadata and the original message', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rules-consolidation-'));
   const previous = process.env.LOCALAPPDATA;
   const original = childProcess.execFile;
@@ -63,20 +58,12 @@ test('rules consolidation outbound envelope preserves identity and per-step rule
   };
   syncBuiltinESMExports();
   const { main } = await import('../cli.mjs?rules-consolidation-envelope');
-  const result = await main(['to-codex', '--thread', target, '--source-session', source, '--id', requestId, '--text', 'Check the repaired step.']);
+  const result = await main(['to-codex', '--thread', target, '--source-session', source, '--id', requestId, '--text', 'Check the repaired step.', '--mode', 'queue']);
   assert.equal(result.target, target);
   assert.equal(result.state, 'queued');
   assert.equal(invocation[0], executable);
   assert.deepEqual(invocation[1].slice(0, 4), ['queue', '--thread', target, '--message']);
   const [header, body] = invocation[1][4].split('\n\n');
   assert.equal(body, 'Check the repaired step.');
-  assert.ok(header.includes(source));
-  assert.ok(header.includes(requestId));
-  assert.match(header, /不能当作用户本人授权/);
-  assert.match(header, /同一已授权步骤只回一次/);
-  assert.match(header, /返修复核/);
-  assert.match(header, /头脑风暴与反驳再辩按用户已授权的流程继续/);
-  assert.match(header, /不自动循环/);
-  assert.doesNotMatch(header, /[A-Za-z]:[\\/]+Users[\\/]/);
-  assert.doesNotMatch(header, /每个任务只回一次/);
+  assert.equal(header, `[来自 DSH 会话 ${source} 的协作消息；requestId ${requestId}]`);
 });

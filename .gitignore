@@ -6,3 +6,8 @@ validation-evidence.json
 .env.*
 *.key
 *.pem
+/.relay-state/
+/.verification/
+/.release-prep/
+/HANDOFF-*.md
+/RELEASE-COPY-*.md

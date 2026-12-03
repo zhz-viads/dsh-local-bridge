@@ -7,6 +7,7 @@ export interface BridgeRequest {
   from?: 'codex' | 'claude' | 'dsh';
   sourceSessionId?: string;
   sessionId?: string;
+  mode?: 'queue' | 'steer';
   text?: string;
 }
 

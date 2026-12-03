@@ -3,10 +3,11 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 
-export const VERSION = '0.2.0';
+export const VERSION = '0.3.0-rc.1';
 export const ID = /^[A-Za-z0-9_-]{1,64}$/;
 export const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 export const SESSION_ID = /^(?:session-)?[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+export const SENDERS = Object.freeze(['codex', 'claude', 'dsh', 'antigravity']);
 export const TERMINAL = new Set(['completed', 'failed', 'cancelled']);
 export const bridgeRoot = () => path.join(process.env.DSH_HOME || path.join(homedir(), '.dsh'), 'bridge');
 
@@ -29,8 +30,9 @@ export function validateRequest(value, filename) {
   if (!['send', 'list'].includes(value.op)) throw fault('invalid_operation');
   if (!Number.isFinite(value.createdAt) || !Number.isFinite(value.expiresAt) || value.expiresAt < value.createdAt) throw fault('invalid_time');
   if (value.op === 'send') {
+    if (value.mode !== undefined && !['queue', 'steer'].includes(value.mode)) throw fault('invalid_prompt_mode');
     if (!SESSION_ID.test(value.sessionId) || !(value.from === 'dsh' ? SESSION_ID : UUID).test(value.sourceSessionId)) throw fault('invalid_session_id');
-    if (!['codex', 'claude', 'dsh'].includes(value.from)) throw fault('invalid_sender');
+    if (!SENDERS.includes(value.from)) throw fault('invalid_sender');
     if (typeof value.text !== 'string' || !value.text.trim() || Buffer.byteLength(value.text) > 32768) throw fault('invalid_text');
   }
   return value;
@@ -40,6 +42,7 @@ export function fingerprint(request) {
   return createHash('sha256').update(JSON.stringify({
     op: request.op, from: request.from, sessionId: request.sessionId,
     sourceSessionId: request.sourceSessionId, text: request.text,
+    ...(request.mode === 'steer' ? { mode: 'steer' } : {}),
   })).digest('hex');
 }
 
@@ -54,7 +57,7 @@ export async function assertDirectory(directory) {
   }
 }
 
-async function ensureDirectory(directory) {
+export async function ensureDirectory(directory) {
   const absolute = path.resolve(directory);
   let current = path.parse(absolute).root;
   for (const segment of absolute.slice(current.length).split(path.sep).filter(Boolean)) {

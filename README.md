@@ -1,38 +1,40 @@
 # dsh-local-bridge
 
-让 DeepSeek Harness、Claude Code 和 Codex 在同一台 Windows 电脑上互相传话。
+让同一台 Windows 电脑上的 **Google Antigravity**、**OpenAI Codex**、**DeepSeek Harness（DSH）**（并保留既有 **Claude Code** 交互会话兼容）在各自已有的原生聊天窗口之间传递任务、消息和回复。
 
-几个助手分着做同一个任务时，经常要把任务复制到另一个聊天，再把回复搬回来。这个插件把收发变成了本地命令：Claude Code 或 Codex 可以向已经打开的 DSH 会话发消息、等待回复；DSH 也可以把任务和结果发到指定的 Claude Code 或 Codex 会话。
+多个 AI 助手分工处理同一个项目时，来回复制任务说明和回复不仅繁琐，还容易丢上下文。`dsh-local-bridge` 作为轻量化本地文件桥与工具桥，通过本地文件和按需启动的 MCP 工具，复用你已经打开的原生客户端会话。任务仍在各自客户端中执行，延续原有上下文与权限边界。
 
-它复用现有聊天，保留各自的上下文。传输不占键鼠，也不用再开一个模型会话。具体任务仍由对应客户端执行，使用你自己的模型和账号额度。
+### 核心能力
 
-## 能做什么
+- **原生会话收发与 MCP 工具接入**：提供精简的本地 Stdio MCP 工具与命令行接口，支持在 Antigravity、Codex、DSH 已有原生会话之间按完整会话标识精准收发消息。
+- **纯程序透明转发**：在不改动既有稳定 DSH 插件的前提下，支持由程序完成 Antigravity 与 DSH 指定会话之间的透明中转与结果回收，保留原始发送方、目标会话与请求编号，不额外触发 Codex 模型推理。
+- **长任务状态跟踪与跨观察窗恢复**：按请求编号持久化记录投递与执行状态，支持事件驱动的有界观察窗口；观察窗超时只停止观察，不盲目重发、不取消远端任务，可由新观察进程复用原请求编号继续接收晚到回复。
+- **持久收件箱与安全隔离**：每个会话拥有独立的原子落盘收件箱、幂等冲突校验与独立已读回执；唤醒通知严格只含状态与请求编号等元数据，同伴消息正文统一通过普通工具结果以不可信外部数据读取，不抬高为系统指令。
 
-- 列出 DSH 中已有的会话，返回完整会话编号和运行状态。
-- 把 UTF-8 正文文件发给指定 DSH 会话，按请求编号读取对应回复。
-- DSH 会话忙时排队，同一会话里的桥接消息依次提交。
-- 用相同请求编号重试同一条消息，避免重复投递；插件重载后恢复跟踪。
-- 从 DSH 向已有的 Claude Code、Codex 聊天投递任务或结果。
+### 预发布范围
 
-它负责传话，不负责决定谁来做任务、替你批准权限，或让几个助手无限循环互发消息。
+- 面向 **Windows 11** 本地多客户端环境设计，尚未验证 macOS 或 Linux。
+- 已完成独立观察进程换新恢复与离线持久收件箱留存实测；**完整桌面客户端退出并重启后的端到端恢复尚未完成真机验收**。
+- 遵循客户端安全边界与个人订阅使用条款，**持久收件箱不会对完全空闲的 Antigravity 会话执行外部自动唤醒**；仅在用户发起的活动协作期间通过事件驱动观察窗口自动接续，完全空闲时消息安全保存在本地收件箱，待下次进入原会话时读取。
+- Codex 方向依赖原生队列机制；`queue --resume` 在未加载的空闲线程上的自动唤醒能力尚未在当前桌面运行方式下证实。本机已观察到已加载线程在当前轮结束后消费排队请求。
 
 ## 运行环境
 
-当前验收环境是 **Windows 11 + DSH Desktop 0.2.1-rc.2 + Node.js 24**，源码要求 Node.js 22 或更高版本。
+本机开发验证环境为 Windows 11、DSH Desktop 0.2.2-rc.5 和 Node.js 24。源码要求 Node.js 22 或更高版本，DSH 兼容范围见 package.json。
 
-向 Codex 投递需要本机已安装 Codex 桌面版；向 Claude Code 投递需要正在运行的交互会话，以及 PowerShell 7。Claude 方向使用 Windows 命名管道，尚未验证 macOS、Linux 或其他 DSH 版本。
+向 Codex 投递需要本机已安装 Codex 桌面版；向 Claude Code 投递需要正在运行的交互会话，以及 PowerShell 7。Claude 方向使用 Windows 命名管道，尚未验证 macOS、Linux 或完整兼容范围内的每一个 DSH 版本。
 
 插件没有第三方生产依赖，也没有安装脚本。它在 DSH Host 内只调用 `session/list`、`session/prompt` 和 `session/follow`。
 
 ## 安装
 
-先从 [v0.2.0 Release](https://github.com/zhz-viads/dsh-local-bridge/releases/tag/v0.2.0) 下载 `dsh-local-bridge-v0.2.0-source.zip`。下面的 PowerShell 示例把源码放到当前用户的 DSH 本地插件目录：
+先从 [v0.3.0-rc.1 Release](https://github.com/zhz-viads/dsh-local-bridge/releases/tag/v0.3.0-rc.1) 下载 `dsh-local-bridge-v0.3.0-rc.1-source.zip`。下面的 PowerShell 示例把源码放到当前用户的 DSH 本地插件目录：
 
 ```powershell
 $pluginRoot = Join-Path $env:USERPROFILE '.dsh\local-plugins'
 New-Item -ItemType Directory -Path $pluginRoot -Force | Out-Null
-Expand-Archive -LiteralPath '.\dsh-local-bridge-v0.2.0-source.zip' -DestinationPath $pluginRoot
-$plugin = Join-Path $pluginRoot 'dsh-local-bridge-v0.2.0'
+Expand-Archive -LiteralPath '.\dsh-local-bridge-v0.3.0-rc.1-source.zip' -DestinationPath $pluginRoot
+$plugin = Join-Path $pluginRoot 'dsh-local-bridge-v0.3.0-rc.1'
 dsh plugin --profile desktop add --ignore-scripts "file:$plugin"
 ```
 
@@ -43,7 +45,7 @@ dsh plugin --profile desktop add --ignore-scripts "file:$plugin"
 客户端可以直接用 Node 运行，不需要额外的快捷脚本：
 
 ```powershell
-$cli = Join-Path $env:USERPROFILE '.dsh\local-plugins\dsh-local-bridge-v0.2.0\cli.mjs'
+$cli = Join-Path $env:USERPROFILE '.dsh\local-plugins\dsh-local-bridge-v0.3.0-rc.1\cli.mjs'
 node $cli help
 node $cli status
 node $cli list
@@ -90,9 +92,9 @@ node $cli find --dsh '测试'     # 查 DSH 会话（读取插件心跳里的会
 
 ## 协作回复
 
-通过桥接收到消息后，DSH直接在当前轮给出完整回复，发送方用result读取；除非明确要求，不再另发一遍。回复先给结论，任务卡里的条目逐项写全。篇幅是否转成文件由任务卡或发送方指定，没有固定的字数或要点数量限制。
+通过桥接收到消息后，DSH 直接在当前轮给出完整回复，发送方用 `result` 读取；除非明确要求，不再另发一遍。回复先给结论，任务卡里的条目逐项写全。篇幅是否转成文件由任务卡或发送方指定，没有固定的字数或要点数量限制。
 
-主动发送正文最多32 KiB，超出时先把全文写入双方约定的文件，再发送路径和摘要。读取回复时，outbox单个JSON文件的上限是1 MiB，包含封装字段。
+主动发送正文最多 32 KiB，超出时先把全文写入双方约定的文件，再发送路径和摘要。读取回复时，`outbox` 单个 JSON 文件的上限是1 MiB，包含封装字段。
 
 ## 收到回执，代表到了哪一步
 
@@ -126,36 +128,26 @@ DSH 方向会跟踪对应轮次的回复。从 DSH 发到 Claude Code、Codex �
 
 插件自身不发 HTTP 请求、不监听端口，也不读取 DeepSeek 的登录凭据或 Cookie。向 Claude Code 投递时，会在一次性进程内读取其会话登记与密钥，并核对进程、启动时间、会话和管道归属；密钥不写入通信记录。
 
-## 验证摘要
+## Antigravity 与长任务
 
-公开副本执行 `npm test`（三个测试文件），76项测试通过，覆盖去重、排队、请求校验、重载恢复、启动与运行超时、健康检查、异常文件处理、会话索引损坏和交互会话限制。测试使用隔离目录及模拟接口，不向真实模型发送请求。
+在 Antigravity 的 MCP 设置里添加本地 stdio 服务。将 `command` 设为 Node.js 可执行文件，将 `args` 设为一个数组，唯一元素为此仓库中 `ag/ag-mcp.mjs` 的绝对路径。打开自己已有的聊天后，按工具参数提供真实的会话 UUID。此版本通过本地文件和已公开的 stdio 接口接入，不读取 Antigravity 的认证材料，也不调用它的内部会话服务。
 
-v0.1.0 发布前的本机安装版还完成了 6 条真实往返核对：每条在 DSH 原生日志中恰好出现一次用户消息和一次 inbox 插入；accepted 后停用、启用插件能够恢复；DSH 发往 Claude Code、Codex 的消息都由接收方确认收到。这些是既定 Windows 环境下的历史验收结果。这些真实往返不是0.2.0公开副本的再次实测；本次发布没有重复触发真实模型请求。
+- `bridge_status` 检查本地 DSH 桥是否在线，也可按精确标题寻找 Codex、DSH 会话。
+- `bridge_send` 向既有 Codex 会话投递。提供当前 Antigravity 会话的 `sourceSessionId`，并使用固定的 `requestId` 以便核对回执和去重。
+- `bridge_inbox` 读取指定会话的结果，可用 `markRead` 留下独立已读回执。`bridge_wait` 支持限时等候与长任务状态查询。`bridge_stop` 可停止指定长任务的观察窗或请求取消协作。
+- 要兼容现有 DSH 插件，可用 `node dsh-relay.mjs send` 和 `node dsh-relay.mjs collect`。`send` 需要 `--request-id`、`--origin-session`、`--relay-session`、`--target-session`、`--title`、`--text`、`--task-id`、`--binding-id`；`collect` 用同一个 `--request-id`，可加 `--wait`（秒）。目标测试会话必须存在、空闲，且名称唯一。程序按原编号核对回复后放入来源会话的收件箱。
+- 长任务通过 `long-task.mjs` 的 `LongTask` 登记原始发起会话和目标会话。可以用 `node ag/ag-wait.mjs --long-task --conversation <UUID> --request <ID> --wait-id <ID>` 新开一个有界观察窗。观察进程结束后，仍可再次使用同一个请求编号查询结果。收件工具是读取正文的入口。
 
-## 公开副本与本机安装版的差异
+格式见 [Antigravity 的 MCP 文档](https://antigravity.google/docs/mcp/)。请在客户端的官方界面发起任务，由它自己的 MCP 工具读取返回数据。
 
-公开副本升为0.2.0，安装版的版本号不在本次发布中修改。公开副本将注入说明和收发消息附带的个人规则引用改成通用文字，并相应调整两份文本断言；传输、重试、锁、会话校验及权限校验逻辑保留。不会附带本机验收记录、会话数据或配置。
+## 验证范围
 
-## 卸载
+Windows 开发线已用真实原生会话核对 Antigravity ↔ Codex、Antigravity ↔ 程序中转 ↔ DSH，以及等待超时后的晚到回复。公开预发布包通过 `npm test`，共 113 项测试，覆盖身份关联、去重、停止等待、进程恢复、正文和通知隔离。此包的回归使用隔离目录和模拟接口，尚未再次走有模型调用的真机测试。完整退出并重启桌面客户端及唤醒空闲 Codex 线程仍待实测。
 
-```powershell
-dsh plugin --profile desktop remove dsh-local-bridge
-```
+## 历史版本
 
-卸载后重载桌面版。本地通信记录会保留；需要删除时，先确认其中没有还要用的任务和回复。
-
-## 更新记录
-
-- **0.2.0**：启动遇到临时错误会重试；启动等待超过20秒会退出本次尝试，避免一直挂着。运行中失去锁或连接中断后，健康检查会尝试恢复，并保护其他实例的心跳和锁。
-- 会话列表刷新失败后逐步延长重试间隔，恢复成功后清除旧错误；恢复期间只要心跳仍然新鲜，消息可以继续排队、等待对应回复。
-- 按聊天名查找时，索引损坏或不完整会明确报错，避免把不完整结果误认成唯一会话；向Claude Code投递时明确要求交互会话。
-- 协作回复先给结论、按任务卡逐项写全；同一已授权步骤只交一份完整回复。公开版使用通用协作说明，不依赖维护者本机的规则文件。
-
-- **0.1.1**：新增 `find`，按聊天名查唯一会话编号，跳过索引中格式错误的编号；`result` 和 `send --wait` 支持 `--format text`，只输出状态和回复正文；默认输出不再带内部跟踪字段；注入说明要求 DSH 通过桥接回复时简短、先给结论；本机安装与公开源码统一。
-- **0.1.0**：首个公开版本。
+旧版安装说明、工具兼容性和发布历史见 [v0.2.0](https://github.com/zhz-viads/dsh-local-bridge/releases/tag/v0.2.0)。源码通过 GitHub 提供。`private: true` 用于防止误发到 npm。
 
 ## 许可证
 
-Copyright 2026 z-fdg。按 [Apache License 2.0](LICENSE) 发布，署名见 [NOTICE](NOTICE)。这是独立开发的社区插件。
-
-源码目前通过 GitHub 仓库和 Release 提供，尚未发布到 npm；`package.json` 的 `private: true` 用于防止意外发布到 npm。
+[Apache License 2.0](LICENSE)。项目的声明见 [NOTICE](NOTICE)。

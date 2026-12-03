@@ -28,17 +28,11 @@ async function fixture(t, contents = '') {
   return { root, file };
 }
 
-test('X8 bridge prompt requires all task items without arbitrary reply caps', () => {
+test('X8 bridge prompt explains result retrieval without prescribing a reply format', () => {
   let prompt;
   apply({ connection: { createPeer: () => ({}) }, systemPrompt: { section: section => { prompt = section.text; } }, effect() {} });
-  assert.match(prompt, /按任务卡.*逐条写全/);
-  assert.match(prompt, /任务卡或发送方指定/);
-  assert.match(prompt, /32\s*KB/);
-  assert.doesNotMatch(prompt, /最多\s*5\s*条|约\s*800\s*字|回复要短|无限制/);
-  assert.match(prompt, /最后一条回复/);
-  assert.match(prompt, /不要再用 to-claude \/ to-codex 重发/);
-  assert.match(prompt, /三方头脑风暴/);
-  assert.match(prompt, /每轮回一次/);
+  assert.match(prompt, /result 读取本轮最后一条回复/);
+  assert.doesNotMatch(prompt, /第一句给结论|逐条写全|每轮回一次|最多\s*5\s*条|约\s*800\s*字/);
 });
 
 test('X8 replies can exceed 32 KiB while the 1 MiB outbox read boundary stays intact', async t => {
