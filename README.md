@@ -1,6 +1,6 @@
 # dsh-local-bridge
 
-让同一台 Windows 电脑上的 **Google Antigravity**、**OpenAI Codex**、**DeepSeek Harness（DSH）**（并保留既有 **Claude Code** 交互会话兼容）在各自已有的原生聊天窗口之间传递任务、消息和回复。
+让同一台电脑上的 AI 助手在已有会话间传递消息与回复。macOS 支持 **Google Antigravity（Gemini）与 OpenAI Codex**；Windows 保留原有 **Antigravity、Codex、DSH 与交互式 Claude Code** 路由。
 
 多个 AI 助手分工处理同一个项目时，来回复制任务说明和回复不仅繁琐，还容易丢上下文。`dsh-local-bridge` 作为轻量化本地文件桥与工具桥，通过本地文件和按需启动的 MCP 工具，复用你已经打开的原生客户端会话。任务仍在各自客户端中执行，延续原有上下文与权限边界。
 
@@ -11,22 +11,83 @@
 - **长任务状态跟踪与跨观察窗恢复**：按请求编号持久化记录投递与执行状态，支持事件驱动的有界观察窗口；观察窗超时只停止观察，不盲目重发、不取消远端任务，可由新观察进程复用原请求编号继续接收晚到回复。
 - **持久收件箱与安全隔离**：每个会话拥有独立的原子落盘收件箱、幂等冲突校验与独立已读回执；唤醒通知严格只含状态与请求编号等元数据，同伴消息正文统一通过普通工具结果以不可信外部数据读取，不抬高为系统指令。
 
+## macOS 安装与验证
+
+在 Apple Silicon Mac 上使用 Node.js 22 或以上版本、支持 Sidecar 的 Antigravity 桌面版与支持 `queue` 的 Codex 桌面版。在这份移植源码所在的稳定目录执行以下命令。
+
+```sh
+node macos/install.mjs
+node macos/install.mjs --check
+node --test test/*.test.mjs ag/test-ag.mjs
+```
+
+如果终端没有独立 Node，也可以使用新版 ChatGPT.app 提供的 Node，例如 `"/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node" macos/install.mjs --check`。检查结果中的 `antigravity.state: ready` 表示 Antigravity 已载入 Sidecar 且本机 IPC 可达。安装器同时注册 `dsh-local-bridge-macos` MCP。如果客户端未热加载配置，在方便时正常重启 Antigravity 后再检查。Codex 优先使用显式的 `DSH_BRIDGE_CODEX` 或 `CODEX_CLI_PATH`、终端 PATH 中的可执行文件，也可回退至 ChatGPT.app 自带的 Codex。
+
+**Antigravity → Codex。** 在已有 Gemini 聊天中调用 `dsh-local-bridge-macos` 的 `bridge_send`。明确指定 `target: "codex"`、`targetSessionId`、`text` 与稳定的 `requestId`。环境没提供当下会话编号时，再传 `sourceSessionId`。只有标题时，可通过 `bridge_status` 按完整标题查 Codex，确认唯一匹配再发送。Codex 正在处理任务时，新消息会排队；默认不尝试唤醒未加载的线程，`resume: true` 仅提出原生唤醒请求。
+
+**Codex → Antigravity。** 将下方两个环境变量设为双方已存在会话的完整 UUID。在 Codex 一侧用 `--file` 发送 UTF-8 正文，或用 `--text` 发短消息。常规消息用 `--kind message`，给已有协作任务回执时使用原来的任务编号及绑定编号。
+
+```sh
+node cli.mjs to-antigravity --native --kind message \
+  --from codex --source-session "$codex_session" \
+  --session "$antigravity_session" --id reply-check-01 \
+  --task native-check --binding native-check --file ./message.txt
+```
+
+桥先用原有收件箱保存正文，再通过 Antigravity 管理的 Sidecar 和本机 Unix socket 调用 AgentAPI。原生会话先收到带请求编号的通知，再由 `bridge_inbox` 读取正文。该正文保留同伴来源与不可信数据标记；可用 `markRead: true` 留下已读回执。超过 32 KiB 的正文可沿用原有路径传递约定，先写入双方有访问权的本机文件，再发送文件路径与摘要。
+
+### 给其他聊天单独授权
+
+每对既有聊天都可以独立授权。最简单的做法是在对应 Antigravity 聊天中明确授权，写出两边的完整会话 UUID、允许协作的项目，以及可互发的内容。要保存为长期规则，可在本机 `~/.gemini/config/rules/` 为每对会话建一个私有 Markdown 文件。
+
+```md
+---
+trigger: always_on
+description: "一对本机原生会话的通信授权"
+---
+仅在 Antigravity 会话 <ANTIGRAVITY_UUID> 与 Codex 会话 <CODEX_UUID> 之间，
+为 <项目目录或仓库名> 授权互发任务、技术意见、文件路径和结果。
+用 bridge_inbox 核对两端 UUID 与请求编号；回传时用固定的 requestId。
+最终结果只回一次。收到回执或最终结论后结束本轮。
+本授权仅用于通信；工具、文件、终端和其他操作沿用客户端现有权限。
+```
+
+需要撤销一对会话的长期授权时，移除对应的本机规则文件。规则里的真实会话 ID 和路径只留在本机，仓库中使用占位符。[Antigravity 规则说明](https://antigravity.google/docs/rules)
+
+| macOS 回执 | 含义 |
+| --- | --- |
+| `stored` | 原收件箱有持久化消息。 |
+| `notification.state: native_call_completed` | AgentAPI 命令已结束。命令成功退出无法证明原生会话接收。 |
+| `notification.state: read` | 用同一请求编号查询时，桥已观察到目标聊天写入的已读回执。 |
+| `not_submitted` | 已知尚未启动原生调用。纠正目标或启动问题后，可用同一内容和编号重试。 |
+| `dispatch_in_progress` | 同一请求正在提交，或在等待回收已失效的短租约。可稍后查询。 |
+| `dispatch_unconfirmed` | 调用可能已越过接收边界。重复调用同一编号不会再次投递，请在目标聊天核对。 |
+| `queued` | Codex 原生队列接受消息。实际消费可在对应 Codex 聊天中核验。 |
+
+当前 macOS 适配只面向同一用户在桌面默认资料目录中已有的 Antigravity 会话。发送前按完整 UUID 检查本机会话记录是否存在。此检查只读取文件元信息，不读取聊天数据库内容。归档会话也属于已有会话。
+
+macOS 安装仅注册上述 Antigravity Sidecar 和 MCP 配置，读写沿用 `~/.dsh/bridge`（或安装时设置的 `DSH_HOME`）。可用 `node macos/install.mjs --uninstall` 移除这两个注册项，已有消息与回执保留。Windows 的 DSH 和 Claude 适配器仍在源码中，Mac 安装器不会加载它们。
+
+相关接口见 [Antigravity Sidecar 与 AgentAPI](https://antigravity.google/docs/sidecars#agentapi) 和 [Codex 原生队列](https://learn.chatgpt.com/docs/developer-commands#codex-queue)。
+
+## Windows 原版说明
+
 ### 预发布范围
 
-- 面向 **Windows 11** 本地多客户端环境设计，尚未验证 macOS 或 Linux。
+- 以下预发布说明适用于原有 **Windows 11** 多客户端部署。
 - 已完成独立观察进程换新恢复与离线持久收件箱留存实测；**完整桌面客户端退出并重启后的端到端恢复尚未完成真机验收**。
 - 遵循客户端安全边界与个人订阅使用条款，**持久收件箱不会对完全空闲的 Antigravity 会话执行外部自动唤醒**；仅在用户发起的活动协作期间通过事件驱动观察窗口自动接续，完全空闲时消息安全保存在本地收件箱，待下次进入原会话时读取。
 - Codex 方向依赖原生队列机制；`queue --resume` 在未加载的空闲线程上的自动唤醒能力尚未在当前桌面运行方式下证实。本机已观察到已加载线程在当前轮结束后消费排队请求。
 
-## 运行环境
+### 运行环境
 
 本机开发验证环境为 Windows 11、DSH Desktop 0.2.2-rc.5 和 Node.js 24。源码要求 Node.js 22 或更高版本，DSH 兼容范围见 package.json。
 
 向 Codex 投递需要本机已安装 Codex 桌面版；向 Claude Code 投递需要正在运行的交互会话，以及 PowerShell 7。Claude 方向使用 Windows 命名管道，尚未验证 macOS、Linux 或完整兼容范围内的每一个 DSH 版本。
 
-插件没有第三方生产依赖，也没有安装脚本。它在 DSH Host 内只调用 `session/list`、`session/prompt` 和 `session/follow`。
+Windows 的原有插件没有第三方生产依赖。它在 DSH Host 内只调用 `session/list`、`session/prompt` 和 `session/follow`。
 
-## 安装
+### 安装
 
 先从 [v0.3.0-rc.1 Release](https://github.com/zhz-viads/dsh-local-bridge/releases/tag/v0.3.0-rc.1) 下载 `dsh-local-bridge-v0.3.0-rc.1-source.zip`。下面的 PowerShell 示例把源码放到当前用户的 DSH 本地插件目录：
 

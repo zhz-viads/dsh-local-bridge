@@ -46,7 +46,9 @@ test('a live owner without verifiable start data is kept even after lease expiry
   assert.equal((await fs.readdir(path.join(root, '.request.lease'))).length, 1);
 });
 
-test('reclaim compares Windows process start time when a PID is reused', { skip: process.platform !== 'win32' }, async t => {
+test('reclaim compares Windows and macOS process start time when a PID is reused', {
+  skip: !['win32', 'darwin'].includes(process.platform),
+}, async t => {
   const root = await fixture(t);
   await lease(root, { pid: process.pid, procStart: '1', expiresAt: 1 });
   assert.equal(await publishRecoverably(root, 'request', { value: 1 }), false);

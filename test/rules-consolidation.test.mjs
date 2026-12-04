@@ -33,21 +33,24 @@ test('bridge prompt routes to project or named chats and preserves the Claude re
 });
 
 test('outbound envelope contains only routing metadata and the original message', async t => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rules-consolidation-'));
-  const previous = process.env.LOCALAPPDATA;
+  const root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'rules-consolidation-'));
+  const previousCodex = process.env.DSH_BRIDGE_CODEX;
+  const previousHome = process.env.DSH_HOME;
   const original = childProcess.execFile;
   const target = 'aaaaaaaa-0000-4000-8000-000000000001';
   const source = 'session-aaaaaaaa-0000-4000-8000-000000000002';
   const requestId = 'rules-consolidation-outbound';
-  const executable = path.join(root, 'OpenAI', 'Codex', 'bin', 'fixture', 'codex.exe');
-  await fs.mkdir(path.dirname(executable), { recursive: true });
-  await fs.writeFile(executable, 'never executed');
-  process.env.LOCALAPPDATA = root;
+  const executable = path.join(root, process.platform === 'win32' ? 'codex.exe' : 'codex');
+  await fs.writeFile(executable, 'never executed', { mode: 0o700 });
+  process.env.DSH_BRIDGE_CODEX = executable;
+  process.env.DSH_HOME = root;
   t.after(async () => {
     childProcess.execFile = original;
     syncBuiltinESMExports();
-    if (previous === undefined) delete process.env.LOCALAPPDATA;
-    else process.env.LOCALAPPDATA = previous;
+    if (previousCodex === undefined) delete process.env.DSH_BRIDGE_CODEX;
+    else process.env.DSH_BRIDGE_CODEX = previousCodex;
+    if (previousHome === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = previousHome;
     await fs.rm(root, { recursive: true });
   });
   let invocation;

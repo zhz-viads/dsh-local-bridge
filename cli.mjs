@@ -8,6 +8,8 @@ import { promisify } from 'node:util';
 import { BridgeStore, UUID, SESSION_ID, ID, VERSION, bridgeRoot, fault, fingerprint, isLive, isAvailable, TERMINAL, validateRequest } from './store.mjs';
 import { replyToAntigravity } from './antigravity-outbox.mjs';
 import { queueCodex } from './codex-queue.mjs';
+import { resolveCodexExecutable } from './codex-executable.mjs';
+import { requestNativeAntigravity } from './ag/ag-native.mjs';
 
 const execute = promisify(execFile);
 
@@ -133,19 +135,6 @@ export async function findSessions(store, opts) {
   return { kind: kinds[0], name, unique: matches.length === 1 ? matches[0].id : null, matches };
 }
 
-async function codexExecutable() {
-  const root = path.join(process.env.LOCALAPPDATA || path.join(homedir(), 'AppData', 'Local'), 'OpenAI', 'Codex', 'bin');
-  const candidates = [];
-  for (const directory of await fs.readdir(root, { withFileTypes: true })) if (directory.isDirectory()) {
-    const file = path.join(root, directory.name, 'codex.exe');
-    const info = await fs.stat(file).catch(() => null);
-    if (info?.isFile()) candidates.push({ file, at: info.mtimeMs });
-  }
-  candidates.sort((a, b) => b.at - a.at);
-  if (!candidates.length) throw fault('codex_executable_not_found');
-  return candidates[0].file;
-}
-
 async function peerShell() {
   const candidates = [
     path.join(process.env.ProgramFiles || 'C:\\Program Files', 'PowerShell', '7', 'pwsh.exe'),
@@ -173,7 +162,7 @@ async function outbound(command, opts) {
     if (!opts.id) throw fault('request_id_required');
     const sender = from === 'antigravity' ? 'Antigravity' : 'DSH';
     const text = `[来自 ${sender} 会话 ${sourceSessionId} 的协作消息；requestId ${id}]\n\n${await body(opts)}`;
-    const executable = await codexExecutable();
+    const executable = await resolveCodexExecutable();
     return queueCodex({ requestId: id, target: target.toLowerCase(), text, resume: opts.resume === true },
       args => execute(executable, args, { windowsHide: true, timeout: 15000, maxBuffer: 1048576 }));
   }
@@ -183,7 +172,7 @@ async function outbound(command, opts) {
   const sender = from === 'codex' ? 'Codex' : 'DSH';
   const text = `[来自 ${sender} 会话 ${opts['source-session']} 的协作消息；requestId ${id}]\n\n${await body(opts)}`;
   if (command === 'to-codex') {
-    await execute(await codexExecutable(), ['queue', '--thread', target, '--message', text], { windowsHide: true, timeout: 15000, maxBuffer: 1048576 });
+    await execute(await resolveCodexExecutable(), ['queue', '--thread', target, '--message', text], { windowsHide: true, timeout: 15000, maxBuffer: 1048576 });
     return { requestId: id, state: 'queued', target, transport: 'codex_queue' };
   }
   const store = new BridgeStore();
@@ -210,13 +199,20 @@ export async function main(args = process.argv.slice(2)) {
       send: '--session <DSH-ID> --from <codex|claude|dsh|antigravity> --source-session <sender-ID> --file <UTF-8-file> [--mode steer|queue] [--id <requestId>] [--wait <seconds>]',
       result: '<requestId> [--wait <seconds>] [--format json|text]',
       find: '--codex <chat name> | --dsh <DSH title>  (exact name; returns the unique ID or all matches)',
+      'native-status': 'Check the macOS Antigravity Sidecar and locate the Codex executable.',
       'to-codex': '--thread <Codex-UUID> --source-session <sender-ID> --file <UTF-8-file> [--mode queue] [--id <requestId>] [--from antigravity|dsh] [--resume]',
-      'to-antigravity': '--session <Antigravity-UUID> --from <codex|dsh> --source-session <sender-ID> --id <requestId> --task <taskId> --binding <bindingId> --file <UTF-8-file>',
+      'to-antigravity': '--session <Antigravity-UUID> --from <codex|dsh> --source-session <sender-ID> --id <requestId> --task <taskId> --binding <bindingId> --file <UTF-8-file> [--native] [--kind message|reply]',
       'to-claude': '--session <Claude-UUID> --source-session <sender-ID> --file <UTF-8-file> [--from dsh|codex] [--id <requestId>]  (interactive Claude sessions only; --from defaults to dsh, Codex passes --from codex with its thread UUID)',
     },
     example: 'dsh-bridge send --session session-11111111-1111-4111-8111-111111111111 --from codex --source-session 22222222-2222-4222-8222-222222222222 --file message.txt --wait 60',
     notes: 'Use full IDs from list or find. --text may replace --file. DSH and Codex default to queue. DSH steering is explicit and needs a compatible Host.',
   };
+  if (command === 'native-status' && rest.length === 0) {
+    if (process.platform !== 'darwin') throw fault('antigravity_sidecar_requires_macos');
+    const codex = await resolveCodexExecutable();
+    const status = await requestNativeAntigravity({ op: 'status' }).catch(error => ({ state: error.code ?? 'unavailable' }));
+    return { codex, antigravity: status };
+  }
   const store = new BridgeStore(bridgeRoot());
   if (command === 'result') {
     const [id, ...flags] = rest;
@@ -226,20 +222,28 @@ export async function main(args = process.argv.slice(2)) {
     const record = view(await readResult(store, id, Number(opts.wait || 0)));
     return opts.format === 'text' ? asText(record) : record;
   }
-  const opts = options(rest, command === 'to-codex' ? 'resume' : undefined);
+  const opts = options(rest, command === 'to-codex' ? 'resume' : command === 'to-antigravity' ? 'native' : undefined);
   const allowed = command === 'send' ? ['session', 'from', 'source-session', 'file', 'text', 'id', 'wait', 'format', 'mode']
     : command === 'find' ? ['codex', 'dsh']
     : command === 'to-codex' ? ['thread', 'source-session', 'file', 'text', 'id', 'mode', 'from', 'resume']
-      : command === 'to-antigravity' ? ['session', 'from', 'source-session', 'file', 'text', 'id', 'task', 'binding']
+      : command === 'to-antigravity' ? ['session', 'from', 'source-session', 'file', 'text', 'id', 'task', 'binding', 'kind', 'native']
       : command === 'to-claude' ? ['session', 'source-session', 'file', 'text', 'id', 'from'] : [];
   if (Object.keys(opts).some(key => !allowed.includes(key))) throw fault('invalid_arguments');
   if (opts.wait !== undefined && (!Number.isFinite(Number(opts.wait)) || Number(opts.wait) < 0 || Number(opts.wait) > 900)) throw fault('invalid_wait');
   if (opts.format !== undefined && !['json', 'text'].includes(opts.format)) throw fault('invalid_format');
   if (['to-codex', 'to-claude'].includes(command)) return outbound(command, opts);
-  if (command === 'to-antigravity') return replyToAntigravity({
-    requestId: opts.id, taskId: opts.task, bindingId: opts.binding,
-    from: opts.from, sourceSessionId: opts['source-session'], targetSessionId: opts.session, text: await body(opts),
-  });
+  if (command === 'to-antigravity') {
+    if (opts.native && (process.platform !== 'darwin' || opts.from !== 'codex')) throw fault('antigravity_native_route_disabled');
+    const result = await replyToAntigravity({
+      requestId: opts.id, taskId: opts.task, bindingId: opts.binding, kind: opts.kind,
+      from: opts.from, sourceSessionId: opts['source-session'], targetSessionId: opts.session, text: await body(opts),
+    });
+    if (!opts.native) return result;
+    const notification = await requestNativeAntigravity({
+      op: 'notify', requestId: result.requestId, targetSessionId: result.targetSessionId,
+    }).catch(error => ({ state: error.code ?? 'dispatch_unconfirmed' }));
+    return { ...result, notification };
+  }
   if (command === 'find') return findSessions(store, opts);
   if (command === 'status') {
     const status = await store.optional(path.join(store.root, 'status.json'));

@@ -15,7 +15,7 @@ const SECOND = { ...ROW, id: 'aaaaaaaa-0000-4000-8000-000000000002' };
 const shell = path.join(os.homedir(), '.cache', 'codex-runtimes', 'codex-primary-runtime', 'dependencies', 'native', 'powershell', 'pwsh.exe');
 
 async function fixture(t, contents = '') {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'skill-bugfix-02-'));
+  const root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'skill-bugfix-02-'));
   const previous = process.env.CODEX_HOME;
   process.env.CODEX_HOME = root;
   const file = path.join(root, 'session_index.jsonl');
@@ -50,7 +50,7 @@ test('X9 help explicitly documents interactive-only Claude delivery', async () =
   assert.match((await main(['help'])).commands['to-claude'], /interactive/);
 });
 
-test('X9 CLI preserves the interactive-only adapter error without contacting a peer', async t => {
+test('X9 CLI preserves the interactive-only adapter error without contacting a peer', { skip: process.platform !== 'win32' }, async t => {
   const { root } = await fixture(t);
   const previousHome = process.env.DSH_HOME;
   const original = childProcess.execFile;
@@ -78,7 +78,7 @@ test('X9 CLI preserves the interactive-only adapter error without contacting a p
   }
 });
 
-test('X9 adapter rejects non-interactive kinds and retains process/protocol/start-time guards', async t => {
+test('X9 adapter rejects non-interactive kinds and retains process/protocol/start-time guards', { skip: process.platform !== 'win32' }, async t => {
   const { root } = await fixture(t);
   const message = path.join(root, 'message.txt');
   await fs.writeFile(message, 'fixture');

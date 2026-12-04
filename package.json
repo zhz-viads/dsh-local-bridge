@@ -1,7 +1,7 @@
 {
   "name": "dsh-local-bridge",
   "version": "0.3.0-rc.1",
-  "description": "A local Windows tool and message bridge for existing Codex, Antigravity and DeepSeek Harness sessions",
+  "description": "A local bridge for existing Codex and Antigravity chats, with DeepSeek Harness and Claude adapters on Windows",
   "type": "module",
   "main": "index.mjs",
   "exports": {
@@ -13,6 +13,8 @@
     "ag/ag-mcp.mjs",
     "ag/ag-wait.mjs",
     "ag/ag-dsh-relay.mjs",
+    "ag/ag-native.mjs",
+    "macos/install.mjs",
     "cordis.patch.yml",
     "README.md",
     "contracts.d.ts",

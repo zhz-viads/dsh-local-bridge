@@ -18,7 +18,7 @@ const helper = fileURLToPath(new URL('../claude-peer.ps1', import.meta.url));
 
 // Runs to-claude with execFile replaced, returning the adapter arguments and the message it would send.
 async function capture(t, tag, args) {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-sender-'));
+  const root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'codex-sender-'));
   const previousHome = process.env.DSH_HOME;
   const original = childProcess.execFile;
   const calls = [];
@@ -46,7 +46,7 @@ test('help documents --from for to-claude', async () => {
   assert.match((await main(['help'])).commands['to-claude'], /--from dsh\|codex/);
 });
 
-test('to-claude --from codex passes -FromName Codex and labels the message as Codex', async t => {
+test('to-claude --from codex passes -FromName Codex and labels the message as Codex', { skip: process.platform !== 'win32' }, async t => {
   const { result, calls } = await capture(t, 'codex', ['to-claude', '--session', CLAUDE, '--source-session', CODEX_THREAD, '--from', 'codex', '--text', 'hello']);
   assert.equal(result.state, 'written');
   assert.equal(calls.length, 1);
@@ -56,7 +56,7 @@ test('to-claude --from codex passes -FromName Codex and labels the message as Co
   assert.match(message, /hello$/);
 });
 
-test('to-claude without --from keeps the DSH sender', async t => {
+test('to-claude without --from keeps the DSH sender', { skip: process.platform !== 'win32' }, async t => {
   const { calls } = await capture(t, 'default', ['to-claude', '--session', CLAUDE, '--source-session', DSH_SESSION, '--text', 'hi']);
   const { argv, message } = calls[0];
   assert.equal(argv[argv.indexOf('-FromName') + 1], 'DSH');
@@ -74,8 +74,8 @@ test('to-codex still refuses --from', async () => {
   await assert.rejects(main(['to-codex', '--thread', CODEX_THREAD, '--source-session', DSH_SESSION, '--from', 'codex', '--text', 'x']), { code: 'invalid_arguments' });
 });
 
-test('adapter accepts only DSH or Codex as -FromName, before reading the registry', async t => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-sender-ps-'));
+test('adapter accepts only DSH or Codex as -FromName, before reading the registry', { skip: process.platform !== 'win32' }, async t => {
+  const root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'codex-sender-ps-'));
   t.after(() => fs.rm(root, { recursive: true }));
   const file = path.join(root, 'message.txt');
   // The wrapper tag makes a correctly bound call stop at forbidden_wrapper_tag, before any registry or key access.
